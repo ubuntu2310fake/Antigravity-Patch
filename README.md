@@ -49,6 +49,11 @@ Nếu Antigravity đang mở, dùng thêm cờ `--restart` để script tự đ�
 python antigravity_customizer.py --restart patch
 ```
 
+Đối với Linux và macOS
+```bash
+python3 antigravity_customizer.py --restart patch
+```
+
 Sau khi mở lại Antigravity, vào **Settings (Cài đặt)** → chọn mục **`✦ Antigravity Tools by TruongHieu`** để bắt đầu tùy chỉnh.
 
 ### 3. Cài đặt Launcher tự động (Khuyên dùng)
@@ -57,6 +62,11 @@ Tạo shortcut khởi chạy thông minh ngoài Desktop / Start Menu (Windows), 
 
 ```bash
 python antigravity_customizer.py install-launcher
+```
+
+Đối với Linux và macOS
+```bash
+python3 antigravity_customizer.py install-launcher
 ```
 
 > **Lưu ý:** Lệnh này cũng giữ lại một shortcut **`Antigravity (Original)`** để bạn có thể mở bản gốc bất cứ lúc nào.
