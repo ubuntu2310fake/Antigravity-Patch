@@ -27,7 +27,7 @@ import sys
 import time
 from pathlib import Path
 
-PATCH_MARKER = "/* __AG_CUSTOM_APPEARANCE_HOOK_V46__ */"
+PATCH_MARKER = "/* __AG_CUSTOM_APPEARANCE_HOOK_V48__ */"
 PRELOAD_MARKER = "/* __AG_TOOLS_PRELOAD_V1__ */"
 WCV_MARKER = "/* __AG_WCV_MULTIPROFILE_V1__ */"
 
@@ -337,7 +337,7 @@ function __agResolveMultiProfileRequest(registry, request) {
 """
 
 HOOK_JS = r"""
-/* __AG_CUSTOM_APPEARANCE_HOOK_V46__ */
+/* __AG_CUSTOM_APPEARANCE_HOOK_V48__ */
 const __agWatchedContents = new WeakSet();
 const __agLastSentImageByContents = new WeakMap();
 const __agActiveHubContents = new Set();
@@ -2256,6 +2256,42 @@ function __agApplyCustomAppearance(hubContents, forceImage = false) {
                 'Thanks for your feedback!': 'Cảm ơn phản hồi của bạn!',
                 'Send Message': 'Gửi tin nhắn',
                 'Send Message Enter': 'Gửi tin nhắn (Enter)',
+                'Explored': 'Đã xem xét',
+                'Exploring': 'Đang xem xét',
+                'Signing Out...': 'Đang đăng xuất...',
+                'One last thing before getting started...': 'Một điều cuối cùng trước khi bắt đầu...',
+                'A few things to know, and a couple settings to review.': 'Một vài điều cần biết và một số cài đặt cần xem qua.',
+                'Optimized for you': 'Tối ưu cho bạn',
+                "Customize your experience across the agent, plugins, and product from the settings and marketplace. We won't show you ads or let advertisers influence what Antigravity says.": 'Tùy chỉnh trải nghiệm tác vụ AI, tiện ích và sản phẩm từ cài đặt và chợ tiện ích. Chúng tôi không hiển thị quảng cáo hay để nhà quảng cáo chi phối nội dung của Antigravity.',
+                'Built to help, not hurt': 'Xây dựng để hỗ trợ, không gây hại',
+                'Automated safeguards help to protect your conversations from insecure or unsafe content. That being said, users should be aware of potential agentic risks, including data exfiltration.': 'Các cơ chế bảo vệ tự động giúp bảo vệ cuộc trò chuyện khỏi nội dung không an toàn. Tuy nhiên, người dùng vẫn nên lưu ý các rủi ro tiềm ẩn của tác vụ AI tự động, bao gồm rò rỉ dữ liệu.',
+                'You are in control': 'Bạn là người kiểm soát',
+                "Antigravity's agents are powerful and will help you get a lot done better and faster than before, but still make sure to verify the actions taken by the agent.": 'Tác vụ AI của Antigravity rất mạnh mẽ và giúp bạn hoàn thành công việc nhanh, tốt hơn trước, nhưng hãy luôn kiểm tra lại các hành động do AI thực hiện.',
+                'Help us improve Antigravity.': 'Giúp chúng tôi cải thiện Antigravity.',
+                'Allow Google to collect and use your Interactions data, subject to the': 'Cho phép Google thu thập và sử dụng dữ liệu tương tác của bạn, tuân theo',
+                'Google Antigravity Terms of Service': 'Điều khoản dịch vụ Google Antigravity',
+                'Google Privacy Policy': 'Chính sách quyền riêng tư của Google',
+                'You can control this from your settings at any point.': 'Bạn có thể điều chỉnh tùy chọn này bất cứ lúc nào trong phần cài đặt.',
+                'Stay up to date.': 'Cập nhật thông tin mới.',
+                'Sign up for newsletters, tips and tricks, and other notifications about Antigravity.': 'Đăng ký nhận bản tin, mẹo sử dụng và các thông báo khác về Antigravity.',
+                'Welcome to Antigravity!': 'Chào mừng đến với Antigravity!',
+                'Continue with Google': 'Tiếp tục với Google',
+                'Use Business Account': 'Sử dụng tài khoản doanh nghiệp',
+                'Having trouble signing in?': 'Gặp sự cố khi đăng nhập?',
+                'Copy sign-in link': 'Sao chép liên kết đăng nhập',
+                'Trouble signing in? Enter authorization code': 'Gặp sự cố đăng nhập? Nhập mã xác thực',
+                'Back': 'Quay lại',
+                'Business Account Sign In': 'Đăng nhập tài khoản doanh nghiệp',
+                'Continue with Google Cloud': 'Tiếp tục với Google Cloud',
+                'Sign in in your browser, then paste the authorization code shown on the callback page.': 'Đăng nhập trên trình duyệt, sau đó dán mã xác thực hiển thị ở trang chuyển hướng.',
+                'Authorization code': 'Mã xác thực',
+                'Paste authorization code': 'Dán mã xác thực',
+                'Submit code': 'Gửi mã',
+                'Use Advanced SSO Config': 'Dùng cấu hình SSO nâng cao',
+                'Use this if your admin gave you a WIF config. Paste it below to sign in.': 'Dùng tùy chọn này nếu quản trị viên cung cấp cấu hình WIF. Dán vào bên dưới để đăng nhập.',
+                'WIF Config': 'Cấu hình WIF',
+                'E.g. locations/global/workforcePools...': 'VD: locations/global/workforcePools...',
+                'Sign In with SSO': 'Đăng nhập bằng SSO',
                 'Explored file': 'Đã xem tệp',
                 'Explored files': 'Đã xem các tệp',
                 'Exploring file': 'Đang xem tệp',
@@ -2320,6 +2356,8 @@ function __agApplyCustomAppearance(hubContents, forceImage = false) {
                 if (m) return 'Đã chạy ' + m[1];
                 m = trim.match(/^(\\d+)\\s+days?$/i);
                 if (m) return m[1] + ' ngày';
+                m = trim.match(/^(\\d+(?:s|m|h|d)(?:\\s+\\d+(?:s|m|h|d))*)$/);
+                if (m) return viDuration(m[1]);
                 if (/^(?:Explored|Edited|Read|Created|Searched|Ran)\\b/i.test(trim) && trim.includes(',')) {
                     const segs = trim.split(/\\s*,\\s*/);
                     let ok = false;
