@@ -21,13 +21,14 @@ import platform
 import re
 import shlex
 import shutil
+import signal
 import struct
 import subprocess
 import sys
 import time
 from pathlib import Path
 
-PATCH_MARKER = "/* __AG_CUSTOM_APPEARANCE_HOOK_V61__ */"
+PATCH_MARKER = "/* __AG_CUSTOM_APPEARANCE_HOOK_V66__ */"
 PRELOAD_MARKER = "/* __AG_TOOLS_PRELOAD_V1__ */"
 WCV_MARKER = "/* __AG_WCV_MULTIPROFILE_V1__ */"
 
@@ -50,7 +51,7 @@ DEFAULT_CONFIG = {
     "hideScrollbars": False,
     "windowOpacity": 1.0,
     "uiStyle": "default",
-    "language": "en",
+    "language": "vi",
     "timeFormat": "24h",
     "browserProfileMode": "shared",
     "browserActiveProfile": "Default",
@@ -321,7 +322,32 @@ def close_antigravity() -> None:
     elif system == "Darwin":
         subprocess.run(["pkill", "-x", "Antigravity"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     else:
-        subprocess.run(["pkill", "-f", "antigravity"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        my_pid = os.getpid()
+        killed = False
+        if Path("/proc").exists():
+            for p_dir in Path("/proc").iterdir():
+                if not p_dir.name.isdigit():
+                    continue
+                pid = int(p_dir.name)
+                if pid == my_pid:
+                    continue
+                try:
+                    cmdline = (p_dir / "cmdline").read_bytes().decode("utf-8", errors="ignore").lower()
+                    if "antigravity_customizer" in cmdline or "python" in cmdline:
+                        continue
+                    comm = (p_dir / "comm").read_text(encoding="utf-8", errors="ignore").strip().lower()
+                    exe_path = ""
+                    try:
+                        exe_path = str((p_dir / "exe").resolve()).lower()
+                    except Exception:
+                        pass
+                    if comm == "antigravity" or os.path.basename(exe_path) == "antigravity":
+                        os.kill(pid, signal.SIGTERM)
+                        killed = True
+                except Exception:
+                    pass
+        if not killed:
+            subprocess.run(["pkill", "-x", "antigravity"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     time.sleep(2.0)
 
 
@@ -393,7 +419,7 @@ function __agResolveMultiProfileRequest(registry, request) {
 """
 
 HOOK_JS = r"""
-/* __AG_CUSTOM_APPEARANCE_HOOK_V61__ */
+/* __AG_CUSTOM_APPEARANCE_HOOK_V66__ */
 const __agWatchedContents = new WeakSet();
 const __agLastSentImageByContents = new WeakMap();
 const __agActiveHubContents = new Set();
@@ -418,7 +444,7 @@ const __AG_THEME_DEFAULTS = {
     hideScrollbars: false,
     windowOpacity: 1.0,
     uiStyle: 'default',
-    language: 'en',
+    language: 'vi',
     timeFormat: '24h',
     browserProfileMode: 'shared',
     browserActiveProfile: 'Default',
@@ -426,9 +452,21 @@ const __AG_THEME_DEFAULTS = {
 };
 
 function __agGetConfigPath() {
+    const fs = require('fs');
     const path = require('path');
+    const os = require('os');
     const { app } = require('electron');
-    return path.join(app.getPath('userData'), 'custom_appearance.json');
+    const primary = path.join(app.getPath('userData'), 'custom_appearance.json');
+    const fallback = path.join(os.homedir(), '.antigravity_custom_appearance.json');
+    try {
+        if (fs.existsSync(primary)) return primary;
+        if (fs.existsSync(fallback)) return fallback;
+        fs.mkdirSync(path.dirname(primary), { recursive: true });
+        fs.accessSync(path.dirname(primary), fs.constants.W_OK);
+        return primary;
+    } catch (_) {
+        return fallback;
+    }
 }
 
 function __agNormalizeStore(raw) {
@@ -461,7 +499,7 @@ function __agNormalizeStore(raw) {
 
     return {
         ...activeData,
-        language: raw?.language || activeData.language || 'en',
+        language: raw?.language || activeData.language || 'vi',
         timeFormat: raw?.timeFormat || activeData.timeFormat || '24h',
         browserProfileMode: raw?.browserProfileMode || activeData.browserProfileMode || 'shared',
         browserActiveProfile: raw?.browserActiveProfile || activeData.browserActiveProfile || 'Default',
@@ -487,10 +525,23 @@ function __agReadConfig() {
 function __agWriteConfig(cfg) {
     const fs = require('fs');
     const path = require('path');
+    const os = require('os');
     const cfgPath = __agGetConfigPath();
-    fs.mkdirSync(path.dirname(cfgPath), { recursive: true });
     __agSuppressWatchUntil = Date.now() + 600;
-    fs.writeFileSync(cfgPath, JSON.stringify(cfg, null, 2), 'utf8');
+    const payload = JSON.stringify(cfg, null, 2);
+    try {
+        fs.mkdirSync(path.dirname(cfgPath), { recursive: true });
+        fs.writeFileSync(cfgPath, payload, 'utf8');
+        return null;
+    } catch (err) {
+        try {
+            const fb = path.join(os.homedir(), '.antigravity_custom_appearance.json');
+            fs.writeFileSync(fb, payload, 'utf8');
+            return null;
+        } catch (err2) {
+            return String(err2?.message || err?.message || err);
+        }
+    }
 }
 
 function __agApplyWindowOpacity(opacity) {
@@ -590,29 +641,31 @@ function __agEnsureIpcRegistered() {
         const { ipcMain, dialog, BrowserWindow } = electronMod;
         if (!globalThis.__agNotifHooked && typeof electronMod.Notification === 'function') {
             globalThis.__agNotifHooked = true;
-            const OrigNotif = electronMod.Notification;
-            const trNotifText = (s) => {
-                if (typeof s !== 'string') return s;
-                let m = s.match(/^Agent finished:\s*(.+)$/i);
-                if (m) return 'Tác vụ AI đã xong: ' + m[1];
-                m = s.match(/^(?:Agent needs input|Action required):\s*(.+)$/i);
-                if (m) return 'Tác vụ AI cần bạn xác nhận: ' + m[1];
-                m = s.match(/^Agent error:\s*(.+)$/i);
-                if (m) return 'Tác vụ AI gặp lỗi: ' + m[1];
-                return s;
-            };
-            class PatchedNotification extends OrigNotif {
-                constructor(opts) {
-                    if (opts && typeof opts === 'object' && (__agReadConfig().language || 'en') === 'vi') {
-                        opts = { ...opts };
-                        if (opts.title) opts.title = trNotifText(opts.title);
-                        if (opts.body) opts.body = trNotifText(opts.body);
+            try {
+                const OrigNotif = electronMod.Notification;
+                const trNotifText = (s) => {
+                    if (typeof s !== 'string') return s;
+                    let m = s.match(/^Agent finished:\s*(.+)$/i);
+                    if (m) return 'Tác vụ AI đã xong: ' + m[1];
+                    m = s.match(/^(?:Agent needs input|Action required):\s*(.+)$/i);
+                    if (m) return 'Tác vụ AI cần bạn xác nhận: ' + m[1];
+                    m = s.match(/^Agent error:\s*(.+)$/i);
+                    if (m) return 'Tác vụ AI gặp lỗi: ' + m[1];
+                    return s;
+                };
+                class PatchedNotification extends OrigNotif {
+                    constructor(opts) {
+                        if (opts && typeof opts === 'object' && (__agReadConfig().language || 'vi') === 'vi') {
+                            opts = { ...opts };
+                            if (opts.title) opts.title = trNotifText(opts.title);
+                            if (opts.body) opts.body = trNotifText(opts.body);
+                        }
+                        super(opts);
                     }
-                    super(opts);
                 }
-            }
-            Object.setPrototypeOf(PatchedNotification, OrigNotif);
-            electronMod.Notification = PatchedNotification;
+                Object.setPrototypeOf(PatchedNotification, OrigNotif);
+                Object.defineProperty(electronMod, 'Notification', { configurable: true, enumerable: true, writable: true, value: PatchedNotification });
+            } catch (_) {}
         }
         if (dialog && !globalThis.__agDialogHooked) {
             globalThis.__agDialogHooked = true;
@@ -718,8 +771,8 @@ function __agEnsureIpcRegistered() {
                 browserActiveProfile: nextCfg?.browserActiveProfile !== undefined ? nextCfg.browserActiveProfile : cur.browserActiveProfile,
                 browserProfiles: Array.isArray(nextCfg?.browserProfiles) ? nextCfg.browserProfiles : cur.browserProfiles,
             });
-            __agWriteConfig(normalized);
-            __agSyncGeminiMdLanguage(normalized.language || 'en');
+            const writeErr = __agWriteConfig(normalized);
+            __agSyncGeminiMdLanguage(normalized.language || 'vi');
             __agApplyWindowOpacity(normalized.windowOpacity);
             const imgChanged = (normalized.imagePath || '') !== (cur.imagePath || '') || normalized.enabled !== cur.enabled || Boolean(nextCfg?.__action);
             for (const wc of __agActiveHubContents) {
@@ -728,7 +781,7 @@ function __agEnsureIpcRegistered() {
             if (_evt?.sender && !__agActiveHubContents.has(_evt.sender)) {
                 __agApplyCustomAppearance(_evt.sender, imgChanged);
             }
-            return normalized;
+            return writeErr ? { ...normalized, __saveError: writeErr } : normalized;
         });
         ipcMain.handle('ag-tools:reset-config', async (_evt) => {
             const cur = __agReadConfig();
@@ -1463,10 +1516,13 @@ function __agApplyCustomAppearance(hubContents, forceImage = false) {
                         { value: 'en', label: 'English' },
                         { value: 'vi', label: 'Tiếng Việt' },
                     ],
-                    stateCfg.language || 'en',
+                    stateCfg.language || 'vi',
                     async (val) => {
-                        const updated = await window.agTools?.saveConfig?.({ language: val });
-                        if (updated) renderToolsPanel(container, updated);
+                        renderToolsPanel(container, { ...stateCfg, language: val });
+                        try {
+                            const updated = await window.agTools?.saveConfig?.({ language: val });
+                            if (updated) renderToolsPanel(container, updated);
+                        } catch (_) {}
                     }
                 );
 
@@ -1587,16 +1643,31 @@ function __agApplyCustomAppearance(hubContents, forceImage = false) {
                     promptMode = null;
                 });
 
-                wrap.querySelector('#agt-theme-confirm').addEventListener('click', async () => {
+                const confirmThemePrompt = async () => {
                     const val = promptInput.value.trim();
                     if (!val || val === 'Default') return;
                     let updated = null;
-                    if (promptMode === 'create') {
-                        updated = await window.agTools?.saveConfig?.({ __action: 'createTheme', name: val });
-                    } else if (promptMode === 'rename') {
-                        updated = await window.agTools?.saveConfig?.({ __action: 'renameTheme', oldName: stateCfg.activeTheme, newName: val });
+                    try {
+                        if (promptMode === 'create') {
+                            updated = await window.agTools?.saveConfig?.({ __action: 'createTheme', name: val });
+                        } else if (promptMode === 'rename') {
+                            updated = await window.agTools?.saveConfig?.({ __action: 'renameTheme', oldName: stateCfg.activeTheme, newName: val });
+                        }
+                    } catch (err) {
+                        alert('Save error: ' + (err?.message || err));
+                        return;
+                    }
+                    if (updated?.__saveError) {
+                        alert('Save error: ' + updated.__saveError);
                     }
                     if (updated) renderToolsPanel(container, updated);
+                };
+                wrap.querySelector('#agt-theme-confirm').addEventListener('click', confirmThemePrompt);
+                promptInput.addEventListener('keydown', (e) => {
+                    if (e.key === 'Enter') {
+                        e.preventDefault();
+                        void confirmThemePrompt();
+                    }
                 });
 
                 let saveTimer = null;
@@ -1740,10 +1811,10 @@ function __agApplyCustomAppearance(hubContents, forceImage = false) {
 
                 let toolsHost = null;
                 const showTools = async () => {
-                    if (!toolsHost) {
+                    if (!toolsHost || !toolsHost.isConnected) {
                         toolsHost = document.createElement('div');
                         toolsHost.id = 'ag-tools-host';
-                        toolsHost.style.cssText = 'width:100%;height:100%;overflow:auto;';
+                        toolsHost.style.cssText = 'position:relative;z-index:10;flex:1 1 auto;width:100%;height:100%;min-height:420px;overflow:auto;display:block;';
                         contentPane.appendChild(toolsHost);
                     }
                     Array.from(contentPane.children).forEach(ch => {
@@ -1754,8 +1825,11 @@ function __agApplyCustomAppearance(hubContents, forceImage = false) {
                     });
                     toolsHost.style.display = 'block';
                     myTab.style.fontWeight = '700';
-                    const liveCfg = await window.agTools.getConfig();
-                    renderToolsPanel(toolsHost, liveCfg);
+                    renderToolsPanel(toolsHost, cfg);
+                    try {
+                        const liveCfg = await window.agTools.getConfig();
+                        if (liveCfg) renderToolsPanel(toolsHost, liveCfg);
+                    } catch (_) {}
                 };
 
                 const hideTools = () => {
@@ -1770,8 +1844,9 @@ function __agApplyCustomAppearance(hubContents, forceImage = false) {
 
                 myTab.addEventListener('click', (e) => {
                     e.stopPropagation();
+                    e.preventDefault();
                     void showTools();
-                });
+                }, true);
                 sidebarCol.addEventListener('click', (e) => {
                     if (!e.target.closest('[data-ag-tools-tab]')) {
                         hideTools();
@@ -2567,6 +2642,7 @@ function __agApplyCustomAppearance(hubContents, forceImage = false) {
                 'New Worktree': 'Worktree mới',
                 'Worktrees are available for Git repositories': 'Worktree chỉ khả dụng cho kho lưu trữ Git',
                 'Select Project': 'Chọn dự án',
+                'Automatically decide if commands run.': 'Tự động quyết định có chạy lệnh hay không.',
                 'Browse': 'Duyệt',
                 'Rules': 'Quy tắc',
                 'Browse rules': 'Duyệt quy tắc',
@@ -3875,6 +3951,8 @@ def main():
 
     sub.add_parser("enable", help="Enable custom theme")
     sub.add_parser("disable", help="Disable custom theme (live)")
+    p_lang = sub.add_parser("lang", help="Set UI & GEMINI.md language (vi / en)")
+    p_lang.add_argument("code", choices=["vi", "en"], help="Language code: vi or en")
     sub.add_parser("status", help="Show detected paths, patch status & config")
     sub.add_parser("restore", help="Restore original app.asar from app.asar.bak")
     p_launch = sub.add_parser("launch", help="Auto-patch if needed (e.g. after update) and launch Antigravity")
@@ -3933,6 +4011,15 @@ def main():
             cfg["enabled"] = False
             save_config(args.config, cfg)
             print("Custom theme disabled.")
+        elif args.cmd == "lang":
+            cfg = load_config(args.config)
+            cfg["language"] = args.code
+            act = cfg.get("activeTheme") or "Default"
+            themes = cfg.get("themes") or {}
+            if act in themes and isinstance(themes[act], dict):
+                themes[act]["language"] = args.code
+            save_config(args.config, cfg)
+            print(f"Language set to: {args.code}")
         elif args.cmd == "restore":
             if args.restart:
                 close_antigravity()
