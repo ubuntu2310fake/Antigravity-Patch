@@ -27,7 +27,7 @@ import sys
 import time
 from pathlib import Path
 
-PATCH_MARKER = "/* __AG_CUSTOM_APPEARANCE_HOOK_V48__ */"
+PATCH_MARKER = "/* __AG_CUSTOM_APPEARANCE_HOOK_V61__ */"
 PRELOAD_MARKER = "/* __AG_TOOLS_PRELOAD_V1__ */"
 WCV_MARKER = "/* __AG_WCV_MULTIPROFILE_V1__ */"
 
@@ -300,6 +300,9 @@ electron_1.contextBridge.exposeInMainWorld('agTools', {
     getConfig: () => electron_1.ipcRenderer.invoke('ag-tools:get-config'),
     saveConfig: (cfg) => electron_1.ipcRenderer.invoke('ag-tools:save-config', cfg),
     pickImage: () => electron_1.ipcRenderer.invoke('ag-tools:pick-image'),
+    pickSshKey: () => electron_1.ipcRenderer.invoke('ag-tools:pick-ssh-key'),
+    saveSshKey: (hostTarget, keyPath) => electron_1.ipcRenderer.invoke('ag-tools:save-ssh-key', hostTarget, keyPath),
+    clearSshSecrets: () => electron_1.ipcRenderer.invoke('ag-tools:clear-ssh-secrets'),
     resetConfig: () => electron_1.ipcRenderer.invoke('ag-tools:reset-config'),
 });
 """
@@ -337,7 +340,7 @@ function __agResolveMultiProfileRequest(registry, request) {
 """
 
 HOOK_JS = r"""
-/* __AG_CUSTOM_APPEARANCE_HOOK_V48__ */
+/* __AG_CUSTOM_APPEARANCE_HOOK_V61__ */
 const __agWatchedContents = new WeakSet();
 const __agLastSentImageByContents = new WeakMap();
 const __agActiveHubContents = new Set();
@@ -530,7 +533,90 @@ function __agEnsureIpcRegistered() {
         }
     } catch (_) {}
     try {
-        const { ipcMain, dialog, BrowserWindow } = require('electron');
+        const electronMod = require('electron');
+        const { ipcMain, dialog, BrowserWindow } = electronMod;
+        if (!globalThis.__agNotifHooked && typeof electronMod.Notification === 'function') {
+            globalThis.__agNotifHooked = true;
+            const OrigNotif = electronMod.Notification;
+            const trNotifText = (s) => {
+                if (typeof s !== 'string') return s;
+                let m = s.match(/^Agent finished:\s*(.+)$/i);
+                if (m) return 'Tác vụ AI đã xong: ' + m[1];
+                m = s.match(/^(?:Agent needs input|Action required):\s*(.+)$/i);
+                if (m) return 'Tác vụ AI cần bạn xác nhận: ' + m[1];
+                m = s.match(/^Agent error:\s*(.+)$/i);
+                if (m) return 'Tác vụ AI gặp lỗi: ' + m[1];
+                return s;
+            };
+            class PatchedNotification extends OrigNotif {
+                constructor(opts) {
+                    if (opts && typeof opts === 'object' && (__agReadConfig().language || 'en') === 'vi') {
+                        opts = { ...opts };
+                        if (opts.title) opts.title = trNotifText(opts.title);
+                        if (opts.body) opts.body = trNotifText(opts.body);
+                    }
+                    super(opts);
+                }
+            }
+            Object.setPrototypeOf(PatchedNotification, OrigNotif);
+            electronMod.Notification = PatchedNotification;
+        }
+        if (dialog && !globalThis.__agDialogHooked) {
+            globalThis.__agDialogHooked = true;
+            const nativeDict = {
+                'Check for Updates': 'Kiểm tra cập nhật',
+                'No updates available': 'Không có bản cập nhật mới',
+                'Confirm Quit': 'Xác nhận thoát',
+                'Are you sure you want to quit?': 'Bạn có chắc muốn thoát không?',
+                'There may be agents or background tasks running.': 'Có thể đang có tác vụ AI hoặc tiến trình nền đang chạy.',
+                'Update Available': 'Có bản cập nhật mới',
+                'Update Ready': 'Bản cập nhật đã sẵn sàng',
+                'Stop SSH server': 'Dừng máy chủ SSH',
+                'Stop Server': 'Dừng máy chủ',
+                'Agents running on this host will stop and its window will close. The server starts again the next time you connect.': 'Các tác vụ AI đang chạy trên máy chủ này sẽ dừng và cửa sổ sẽ đóng. Máy chủ sẽ tự khởi động lại ở lần kết nối tiếp theo.',
+                'Cancel': 'Hủy',
+                'Quit': 'Thoát',
+                'Restart': 'Khởi động lại',
+                'Later': 'Để sau',
+                'Download': 'Tải xuống',
+                'Yes': 'Có',
+                'No': 'Không',
+            };
+            const trOpt = (s) => {
+                if (typeof s !== 'string') return s;
+                const t = s.trim();
+                if (nativeDict[t]) return nativeDict[t];
+                const m = t.match(/^Stop the Antigravity server on (.+)\?$/);
+                if (m) return 'Dừng máy chủ Antigravity trên ' + m[1] + '?';
+                return s;
+            };
+            const patchBoxOpts = (opts) => {
+                if (!opts || typeof opts !== 'object') return opts;
+                if ((__agReadConfig().language || 'en') !== 'vi') return opts;
+                const copy = { ...opts };
+                if (copy.title) copy.title = trOpt(copy.title);
+                if (copy.message) copy.message = trOpt(copy.message);
+                if (copy.detail) copy.detail = trOpt(copy.detail);
+                if (Array.isArray(copy.buttons)) copy.buttons = copy.buttons.map(trOpt);
+                return copy;
+            };
+            if (typeof dialog.showMessageBox === 'function') {
+                const origShowBox = dialog.showMessageBox.bind(dialog);
+                dialog.showMessageBox = (...args) => {
+                    if (args.length >= 2 && args[1] && typeof args[1] === 'object') args[1] = patchBoxOpts(args[1]);
+                    else if (args[0] && typeof args[0] === 'object' && !args[0].webContents) args[0] = patchBoxOpts(args[0]);
+                    return origShowBox(...args);
+                };
+            }
+            if (typeof dialog.showMessageBoxSync === 'function') {
+                const origShowBoxSync = dialog.showMessageBoxSync.bind(dialog);
+                dialog.showMessageBoxSync = (...args) => {
+                    if (args.length >= 2 && args[1] && typeof args[1] === 'object') args[1] = patchBoxOpts(args[1]);
+                    else if (args[0] && typeof args[0] === 'object' && !args[0].webContents) args[0] = patchBoxOpts(args[0]);
+                    return origShowBoxSync(...args);
+                };
+            }
+        }
         ipcMain.handle('ag-tools:get-config', async () => __agReadConfig());
         ipcMain.handle('ag-tools:save-config', async (_evt, nextCfg) => {
             const cur = __agReadConfig();
@@ -620,6 +706,62 @@ function __agEnsureIpcRegistered() {
             });
             if (res.canceled || !res.filePaths?.length) return null;
             return res.filePaths[0];
+        });
+        ipcMain.handle('ag-tools:pick-ssh-key', async (evt) => {
+            const path = require('path');
+            const os = require('os');
+            const win = BrowserWindow.fromWebContents(evt.sender) || BrowserWindow.getFocusedWindow();
+            const res = await dialog.showOpenDialog(win, {
+                title: 'Select SSH Private Key',
+                defaultPath: path.join(os.homedir(), '.ssh'),
+                properties: ['openFile', 'showHiddenFiles'],
+                filters: [
+                    { name: 'SSH Keys', extensions: ['pem', 'key', 'ppk', '*'] },
+                ],
+            });
+            if (res.canceled || !res.filePaths?.length) return null;
+            return res.filePaths[0];
+        });
+        ipcMain.handle('ag-tools:save-ssh-key', async (_evt, hostTarget, keyPath) => {
+            const fs = require('fs');
+            const path = require('path');
+            const os = require('os');
+            const cleanKey = String(keyPath || '').trim();
+            if (!cleanKey) return false;
+            const rawHost = String(hostTarget || '').trim();
+            const atIdx = rawHost.lastIndexOf('@');
+            let hostPart = atIdx >= 0 ? rawHost.slice(atIdx + 1) : rawHost;
+            if (hostPart.includes(':') && !hostPart.startsWith('[')) hostPart = hostPart.split(':')[0];
+            const hostPattern = hostPart || '*';
+            const sshDir = path.join(os.homedir(), '.ssh');
+            const cfgPath = path.join(sshDir, 'config');
+            fs.mkdirSync(sshDir, { recursive: true });
+            let content = fs.existsSync(cfgPath) ? fs.readFileSync(cfgPath, 'utf8') : '';
+            const safeKey = cleanKey.includes(' ') ? `"${cleanKey}"` : cleanKey;
+            const hostBlockRe = new RegExp(`(^|\\r?\\n)Host\\s+${hostPattern.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\\\$&')}(?:\\r?\\n[ \\t]+[^\\r\\n]*)*`, 'm');
+            const newBlock = `\nHost ${hostPattern}\n  IdentityFile ${safeKey}\n  IdentitiesOnly yes\n`;
+            if (hostBlockRe.test(content)) {
+                content = content.replace(hostBlockRe, (m) => {
+                    if (/IdentityFile/i.test(m)) {
+                        return m.replace(/(^[ \\t]*IdentityFile[ \\t]+).*$/im, `$1${safeKey}`);
+                    }
+                    return m + `\n  IdentityFile ${safeKey}\n  IdentitiesOnly yes`;
+                });
+            } else {
+                content = (content.trimEnd() ? content.trimEnd() + '\n' : '') + newBlock;
+            }
+            fs.writeFileSync(cfgPath, content, 'utf8');
+            return true;
+        });
+        ipcMain.handle('ag-tools:clear-ssh-secrets', async () => {
+            try {
+                const fs = require('fs');
+                const path = require('path');
+                const { app } = require('electron');
+                const p = path.join(app.getPath('userData'), 'ssh_secrets.json');
+                if (fs.existsSync(p)) fs.unlinkSync(p);
+                return true;
+            } catch (_) { return false; }
         });
     } catch (_) {}
 }
@@ -2292,6 +2434,103 @@ function __agApplyCustomAppearance(hubContents, forceImage = false) {
                 'WIF Config': 'Cấu hình WIF',
                 'E.g. locations/global/workforcePools...': 'VD: locations/global/workforcePools...',
                 'Sign In with SSO': 'Đăng nhập bằng SSO',
+                'Available on paid Google AI Pro and Ultra plans. Not included with your current plan.': 'Chỉ khả dụng trên gói trả phí Google AI Pro và Ultra. Không bao gồm trong gói hiện tại của bạn.',
+                'Paid Pro': 'Gói Pro',
+                'Upgrade for access': 'Nâng cấp để truy cập',
+                'Starter Quota': 'Hạn mức khởi đầu',
+                'Start paid Pro for Argon & Neon': 'Bắt đầu gói Pro trả phí cho Argon & Neon',
+                'Customize Sidebar': 'Tùy chỉnh thanh bên',
+                'SSH Host...': 'Máy chủ SSH...',
+                'Select a folder.': 'Chọn một thư mục.',
+                "Create a project on a machine you reach over SSH. It opens in that host's own window.": 'Tạo dự án trên máy kết nối qua SSH. Dự án sẽ mở trong cửa sổ riêng của máy chủ đó.',
+                'Create with Prompt': 'Tạo bằng câu lệnh (Prompt)',
+                'No automations yet': 'Chưa có tác vụ tự động hóa nào',
+                "Run a prompt on a schedule, like a morning summary of yesterday's changes. Runs show up here.": 'Chạy một câu lệnh theo lịch trình, ví dụ tóm tắt thay đổi hôm qua mỗi sáng. Các lần chạy sẽ hiện ở đây.',
+                'Guide me through creating an automated task': 'Hướng dẫn tôi tạo một tác vụ tự động hóa',
+                'Untitled': 'Chưa đặt tên',
+                'Required': 'Bắt buộc',
+                'Create': 'Tạo',
+                'Same conversation each run': 'Cùng hội thoại mỗi lần chạy',
+                'New conversation each run': 'Hội thoại mới mỗi lần chạy',
+                'Uses your local files and tools. Schedules only.': 'Sử dụng tệp và công cụ trên máy cục bộ. Chỉ chạy theo lịch.',
+                'Trigger': 'Điều kiện kích hoạt',
+                'Scheduled': 'Theo lịch',
+                'Every hour': 'Mỗi giờ',
+                'Every day': 'Mỗi ngày',
+                'Every weekday': 'Mỗi ngày trong tuần',
+                'Every week': 'Mỗi tuần',
+                'Custom...': 'Tùy chỉnh...',
+                'at': 'lúc',
+                'Instructions': 'Hướng dẫn',
+                'What should the agent do on each run? For example: summarize new bugs assigned to me and anything that changed overnight.': 'AI nên làm gì trong mỗi lần chạy? Ví dụ: tóm tắt các lỗi mới được giao cho tôi và mọi thay đổi qua đêm.',
+                'your Google AI Studio key': 'khóa Google AI Studio của bạn',
+                'to use Gemini models at API pricing for chats on this computer.': 'để dùng các mô hình Gemini theo giá API cho cuộc trò chuyện trên máy tính này.',
+                'Gemini API Key': 'Khóa API Gemini',
+                "Choose Antigravity's Voice": 'Chọn giọng nói của Antigravity',
+                'Clear and friendly': 'Trong trẻo và thân thiện',
+                'Confident and clear': 'Tự tin và rõ ràng',
+                'Warm and engaging': 'Ấm áp và lôi cuốn',
+                'Warm and approachable': 'Ấm áp và dễ gần',
+                'Enter [user@]host[:port], or pick a host from your SSH config.': 'Nhập [user@]host[:port] hoặc chọn máy chủ từ cấu hình SSH.',
+                'Then create the project in its window.': 'Sau đó tạo dự án trong cửa sổ của nó.',
+                'No hosts in': 'Chưa có máy chủ nào trong',
+                'yet. Type one above.': '— hãy nhập ở trên.',
+                'Legacy Dark': 'Tối cổ điển',
+                'Browser Actuation Permissions': 'Quyền điều khiển trình duyệt',
+                'Execute URLs': 'Thực thi URL',
+                'Allow/deny agent browser actuation access to specific URLs.': 'Cho phép/từ chối AI điều khiển trình duyệt truy cập các URL cụ thể.',
+                'Ask': 'Hỏi',
+                'Download files': 'Tải tệp xuống',
+                'Allow/deny agent browser file downloads from specific sites.': 'Cho phép/từ chối AI tải tệp qua trình duyệt từ các trang web cụ thể.',
+                'Connecting...': 'Đang kết nối...',
+                'No projects found': 'Không tìm thấy dự án nào',
+                'Stop SSH Server...': 'Dừng máy chủ SSH...',
+                'Switch to This Computer': 'Chuyển sang Máy tính này',
+                'Switch To': 'Chuyển sang',
+                'Upload to Agent': 'Tải lên cho AI',
+                'Fork Conversation': 'Rẽ nhánh hội thoại',
+                'now': 'vừa xong',
+                'Run until the specified goal is completely finished.': 'Chạy cho đến khi mục tiêu được chỉ định hoàn thành hoàn toàn.',
+                'Compact the conversation now (summarize history to free up the context window).': 'Thu gọn hội thoại ngay (tóm tắt lịch sử để giải phóng cửa sổ ngữ cảnh).',
+                'Run an instruction on a recurring schedule or as a one-time timer.': 'Chạy một chỉ thị theo lịch định kỳ hoặc hẹn giờ một lần.',
+                'Invoke a browser agent for web tasks.': 'Gọi tác vụ AI trình duyệt cho các công việc trên web.',
+                'Plan carefully before executing a task.': 'Lập kế hoạch cẩn thận trước khi thực hiện tác vụ.',
+                'Interview me to align on a plan.': 'Phỏng vấn tôi để thống nhất kế hoạch.',
+                'Invoke a team of agents to autonomously tackle large projects.': 'Gọi một nhóm tác vụ AI để tự động xử lý các dự án lớn.',
+                'Reflect on recent successes or corrections to capture reusable skills or rules.': 'Tổng kết các thành công hoặc chỉnh sửa gần đây để lưu thành kỹ năng hoặc quy tắc tái sử dụng.',
+                'Invoke the Boost multi-agent orchestrator for complex tasks.': 'Gọi bộ điều phối đa tác vụ Boost cho các công việc phức tạp.',
+                'Comprehensive guide and reference for the Antigravity Customization System. Use to explain how customizations work, their loading priority, discovery mechanisms, and to guide the creation of skills, rules, plugins, hooks, and MCP servers.': 'Hướng dẫn và tài liệu tham khảo toàn diện cho Hệ thống Tùy biến Antigravity (kỹ năng, quy tắc, plugin, hook và máy chủ MCP).',
+                'Provides a comprehensive guide, quick reference, and sitemap for Google Antigravity (AGY), including the Antigravity CLI (agy), Antigravity 2.0, Antigravity IDE, Python SDK, slash commands, keybindings, and customizations (skills, rules, MCP, sidecars). Activate this skill when the user asks questions about how to use, configure, or customize Antigravity, AGY, the agy CLI, the Antigravity IDE, or Antigravity 2.0.': 'Hướng dẫn toàn diện, tra cứu nhanh và sơ đồ tính năng cho Google Antigravity (AGY), CLI, IDE, Python SDK và tùy biến.',
+                'Interactive guide to design and create a scheduled background automation. Use this skill when the user wants to create an automated or recurring scheduled task (e.g. "summarize my emails every morning", "every Monday send me a to-do list"). Also triggered by the /automation slash command.': 'Hướng dẫn tương tác để thiết kế và tạo tác vụ tự động hóa chạy nền theo lịch (kích hoạt qua /automation).',
+                'How to render rich interactive HTML widgets inline in the chat or as standalone artifacts. Use this skill when you want to show the user diagrams, data visualizations, interactive controls, educational walkthroughs, or any rich visual content beyond plain text and markdown.': 'Cách hiển thị widget HTML tương tác trực tiếp trong khung chat hoặc dạng tài liệu độc lập (biểu đồ, trực quan hóa, điều khiển).',
+                "Build, package, and debug MCP Apps for Antigravity: MCP server tools whose results render as interactive UI in the conversation, in the side pane, or full-page from the sidebar. Use when adding a UI to an MCP tool, building or theming the app itself, packaging it as a plugin, or debugging an app that doesn't render or behave as expected.": 'Xây dựng, đóng gói và gỡ lỗi Ứng dụng MCP cho Antigravity (công cụ MCP hiển thị giao diện tương tác).',
+                "Migrates the user's MCP servers, skills, slash commands, subagents, and instruction files from other coding agents (Claude Code, Codex, Cursor, Gemini CLI) into one new Antigravity plugin. Use when the user wants to bring over, import, or migrate their setup or config from another agent or tool. Don't use for installing Marketplace plugins or authoring a new plugin from scratch (use the plugin skill).": 'Di chuyển máy chủ MCP, kỹ năng, lệnh gạch chéo, tác vụ phụ và tệp hướng dẫn từ công cụ AI khác (Claude Code, Codex, Cursor, Gemini CLI) sang Antigravity.',
+                'Automatically migrate legacy workflows to modern skills across global and workspace configurations. Scans for existing workflows, creates target SKILL.md files, and safely archives old workflow files.': 'Tự động chuyển đổi các quy trình (workflow) cũ sang kỹ năng SKILL.md hiện đại và lưu trữ tệp cũ an toàn.',
+                'How to manage and create plugins — namespaced bundles of skills, agents, rules, MCP servers and hooks that install, enable and disable as a single unit. Use this skill when the user wants to enable, disable, install or uninstall a plugin, when they want to create a new plugin, or when a new customization should be packaged into a plugin rather than left loose. Also triggered by the /plugin slash command. Don’t use for the underlying customization system itself — discovery roots, loading priority, or authoring a standalone skill, agent, rule, hook or MCP server outside a plugin; see the customizations guide skill for those.': 'Cách quản lý và tạo plugin (gói kỹ năng, tác vụ AI, quy tắc, máy chủ MCP và hook cài đặt/bật tắt đồng bộ).',
+                "How to manage and create plugins — namespaced bundles of skills, agents, rules, MCP servers and hooks that install, enable and disable as a single unit. Use this skill when the user wants to enable, disable, install or uninstall a plugin, when they want to create a new plugin, or when a new customization should be packaged into a plugin rather than left loose. Also triggered by the /plugin slash command. Don't use for the underlying customization system itself — discovery roots, loading priority, or authoring a standalone skill, agent, rule, hook or MCP server outside a plugin; see the customizations guide skill for those.": 'Cách quản lý và tạo plugin (gói kỹ năng, tác vụ AI, quy tắc, máy chủ MCP và hook cài đặt/bật tắt đồng bộ).',
+                'How to write and run a dynamic workflow script with the \x60run_workflow\x60 tool: a Python script that orchestrates many agents with \x60agent\x60, \x60parallel\x60, \x60pipeline\x60, and \x60phase\x60. Use when a task splits into many independent or staged pieces of agent work (fan out over files, modules, bugs, or review angles, then aggregate), or when the user asks for a workflow. Don’t use for a single delegated task (use a subagent) or for legacy workflow files (see migrate-workflows).': 'Cách viết và chạy kịch bản luồng công việc động bằng công cụ \x60run_workflow\x60 (điều phối nhiều tác vụ Python song song/nối tiếp).',
+                "How to write and run a dynamic workflow script with the \x60run_workflow\x60 tool: a Python script that orchestrates many agents with \x60agent\x60, \x60parallel\x60, \x60pipeline\x60, and \x60phase\x60. Use when a task splits into many independent or staged pieces of agent work (fan out over files, modules, bugs, or review angles, then aggregate), or when the user asks for a workflow. Don't use for a single delegated task (use a subagent) or for legacy workflow files (see migrate-workflows).": 'Cách viết và chạy kịch bản luồng công việc động bằng công cụ \x60run_workflow\x60 (điều phối nhiều tác vụ Python song song/nối tiếp).',
+                'Select Environment': 'Chọn môi trường',
+                'New Worktree': 'Worktree mới',
+                'Worktrees are available for Git repositories': 'Worktree chỉ khả dụng cho kho lưu trữ Git',
+                'Select Project': 'Chọn dự án',
+                'Browse': 'Duyệt',
+                'Rules': 'Quy tắc',
+                'Browse rules': 'Duyệt quy tắc',
+                'Search conversations': 'Tìm kiếm hội thoại',
+                'Install or enable the Google Drive plugin in Customizations to search files with @drive: or paste Drive links': 'Cài đặt hoặc bật tiện ích Google Drive trong Tùy biến để tìm tệp bằng @drive: hoặc dán liên kết Drive',
+                "Customize your experience across the agent, plugins, and product from the settings and marketplace. We won't show you ads or let advertisers influence what": 'Tùy chỉnh trải nghiệm tác vụ AI, tiện ích và sản phẩm từ cài đặt và chợ tiện ích. Chúng tôi không hiển thị quảng cáo hay để nhà quảng cáo chi phối những gì',
+                'says.': 'nói.',
+                "'s agents are powerful and will help you get a lot done better and faster than before, but still make sure to verify the actions taken by the agent.": ' có các tác vụ AI rất mạnh mẽ, giúp bạn hoàn thành công việc nhanh và tốt hơn trước, nhưng hãy luôn kiểm tra lại hành động do AI thực hiện.',
+                'Sign up for newsletters, tips and tricks, and other notifications about': 'Đăng ký nhận bản tin, mẹo sử dụng và các thông báo khác về',
+                'Telemetry is turned off for your account.': 'Tính năng thu thập dữ liệu (Telemetry) đã được tắt cho tài khoản của bạn.',
+                'does not collect any of your prompts, content, or model responses but will still collect general usage patterns (e.g., feature adoption, active user counts).': 'không thu thập bất kỳ câu lệnh, nội dung hay phản hồi mô hình nào của bạn, nhưng vẫn thu thập các mẫu sử dụng chung (ví dụ: mức độ dùng tính năng, số người dùng hoạt động).',
+                'Model quota reached': 'Đã đạt hạn mức mô hình',
+                'Select another model': 'Chọn mô hình khác',
+                'See plans': 'Xem các gói',
+                'See plans.': 'Xem các gói.',
+                'Individual quota reached. Please upgrade your subscription to increase your limits.': 'Đã hết hạn mức cá nhân. Vui lòng nâng cấp gói để tăng giới hạn.',
+                'Free users and Google AI Plus users receive the minimum base limits on Antigravity. You can upgrade to Google AI Pro or above to receive higher rate limits.': 'Người dùng miễn phí và Google AI Plus nhận hạn mức cơ bản tối thiểu trên Antigravity. Bạn có thể nâng cấp lên Google AI Pro trở lên để nhận giới hạn cao hơn.',
                 'Explored file': 'Đã xem tệp',
                 'Explored files': 'Đã xem các tệp',
                 'Exploring file': 'Đang xem tệp',
@@ -2304,6 +2543,8 @@ function __agApplyCustomAppearance(hubContents, forceImage = false) {
                 .replace(/(\\d+)\\s*(?:seconds?|secs?|s)\\b/gi, '$1 giây');
             const translateDynamic = (trim) => {
                 if (VI_DICT[trim]) return VI_DICT[trim];
+                const normTrim = trim.replace(/[\\u2018\\u2019]/g, "'").replace(/\\u2026/g, '...').replace(/^\\.\\s+/, '').replace(/\\s+/g, ' ').trim();
+                if (normTrim !== trim && VI_DICT[normTrim]) return VI_DICT[normTrim];
                 if (/[›>❯▸»]/.test(trim) && !trim.includes('<')) {
                     const parts = trim.split(/\s*([›>❯▸»])\s*/);
                     if (parts.length >= 3 && parts.length <= 9) {
@@ -2421,7 +2662,79 @@ function __agApplyCustomAppearance(hubContents, forceImage = false) {
                 if (m) return 'Bạn đã dùng một phần hạn mức tuần, sẽ làm mới sau ' + viDuration(m[1]) + '.';
                 m = trim.match(/^You have used some of your 5-hour limit, it will fully refresh in (.+)\\.$/);
                 if (m) return 'Bạn đã dùng một phần hạn mức 5 giờ, sẽ làm mới sau ' + viDuration(m[1]) + '.';
-                m = trim.match(/^No settings match\s*(.*)$/);
+                m = normTrim.match(/^Error\\s+Individual quota reached\\. Please upgrade your subscription to increase your limits\\. Resets in (.+?)\\.?$/i);
+                if (m) return 'Lỗi: Đã hết hạn mức cá nhân. Vui lòng nâng cấp gói để tăng giới hạn. Làm mới sau ' + viDuration(m[1]) + '.';
+                m = normTrim.match(/^Your plan's baseline quota will refresh on (\\d{1,2})\\/(\\d{1,2})\\/(\\d{4}),\\s*(\\d{1,2}):(\\d{2}):(\\d{2})\\s*(AM|PM)\\.(.*)$/i);
+                if (m) {
+                    const mon = parseInt(m[1], 10);
+                    const day = parseInt(m[2], 10);
+                    let hr = parseInt(m[4], 10);
+                    const ampm = m[7].toUpperCase();
+                    const dayStr = (day <= 10 ? 'Mùng ' : 'Ngày ') + day;
+                    let timeStr;
+                    if ((cfg.timeFormat || '24h') === '12h') {
+                        timeStr = String(hr).padStart(2, '0') + ':' + m[5] + ':' + m[6] + ' ' + (ampm === 'AM' ? 'Sáng' : 'Chiều');
+                    } else {
+                        if (ampm === 'PM' && hr < 12) hr += 12;
+                        if (ampm === 'AM' && hr === 12) hr = 0;
+                        timeStr = String(hr).padStart(2, '0') + ':' + m[5] + ':' + m[6];
+                    }
+                    const rest = (m[8] || '').trim();
+                    const baseMsg = 'Hạn mức cơ bản của gói sẽ làm mới vào ' + dayStr + ' tháng ' + mon + ' năm ' + m[3] + ', ' + timeStr + '.';
+                    if (!rest) return baseMsg;
+                    if (/Free users and Google AI Plus users/i.test(rest)) {
+                        return baseMsg + ' Người dùng miễn phí và Google AI Plus nhận hạn mức cơ bản tối thiểu trên Antigravity. Bạn có thể nâng cấp lên Google AI Pro trở lên để nhận giới hạn cao hơn.';
+                    }
+                    return baseMsg + ' ' + rest;
+                }
+                m = normTrim.match(/^Enter\\s+\\[user@\\]host\\[:port\\],\\s+or pick a host from your SSH config\\.\\s*Then create the project in its window\\.$/i);
+                if (m) return 'Nhập [user@]host[:port] hoặc chọn máy chủ từ cấu hình SSH. Sau đó tạo dự án trong cửa sổ của nó.';
+                m = normTrim.match(/^No hosts in\\s+(.+?)\\s+yet\\.\\s*Type one above\\.$/i);
+                if (m) return 'Chưa có máy chủ nào trong ' + m[1] + '. Hãy nhập ở trên.';
+                m = normTrim.match(/^(\\d{1,2}):(\\d{2})\\s*(AM|PM)$/i);
+                if (m) {
+                    let hr = parseInt(m[1], 10);
+                    const ampm = m[3].toUpperCase();
+                    if ((cfg.timeFormat || '24h') === '12h') {
+                        return String(hr).padStart(2, '0') + ':' + m[2] + ' ' + (ampm === 'AM' ? 'Sáng' : 'Chiều');
+                    }
+                    if (ampm === 'PM' && hr < 12) hr += 12;
+                    if (ampm === 'AM' && hr === 12) hr = 0;
+                    return String(hr).padStart(2, '0') + ':' + m[2];
+                }
+                m = normTrim.match(/^(.+?)\\s+\\((XHigh|High|Medium|Low)\\)$/);
+                if (m) {
+                    const lvl = { XHigh: 'Rất cao', High: 'Cao', Medium: 'Trung bình', Low: 'Thấp' }[m[2]] || m[2];
+                    return m[1] + ' (' + lvl + ')';
+                }
+                m = normTrim.match(/^Starting\\s+the\\s+Antigravity\\s+server\\s+on\\s+(.+?)\\.\\.\\.$/i);
+                if (m) return 'Đang khởi động máy chủ Antigravity trên ' + m[1] + '...';
+                m = normTrim.match(/^Connecting\\s+to\\s+the\\s+Antigravity\\s+server\\s+on\\s+(.+?)\\.\\.\\.$/i);
+                if (m) return 'Đang kết nối tới máy chủ Antigravity trên ' + m[1] + '...';
+                m = normTrim.match(/^Connecting\\s+to\\s+(.+?)\\.\\.\\.$/i);
+                if (m) return 'Đang kết nối tới ' + m[1] + '...';
+                m = normTrim.match(/^Connecting\\s+to\\s+(.+)$/i);
+                if (m) return 'Đang kết nối tới ' + m[1];
+                m = normTrim.match(/^\\(Preview & Quota Heavy\\)\\s+Run a swarm:(.*)$/i);
+                if (m) return '(Xem trước & Tốn hạn mức) Chạy bầy tác vụ (swarm): nhiều tác vụ AI làm việc song song trên cùng một nhiệm vụ.';
+                m = normTrim.match(/^This window's agents, files, and terminals are on (.+?)\\.?$/i);
+                if (m) return 'Các tác vụ AI, tệp và terminal của cửa sổ này đang chạy trên ' + m[1] + '.';
+                if (m) return 'Đang kết nối tới ' + m[1];
+                m = normTrim.match(/^Connected\\s+to\\s+(.+)$/i);
+                if (m) return 'Đã kết nối tới ' + m[1];
+                m = normTrim.match(/^Downloading\\s+the\\s+Antigravity\\s+server\\s+on\\s+(.+?)\\.\\.\\.$/i);
+                if (m) return 'Đang tải máy chủ Antigravity trên ' + m[1] + '...';
+                m = normTrim.match(/^Password\\s+for\\s+(.+)$/i);
+                if (m) return 'Mật khẩu cho ' + m[1];
+                m = normTrim.match(/^(.+?)'s\\s+password:$/i);
+                if (m) return 'Mật khẩu của ' + m[1] + ':';
+                m = normTrim.match(/^You're\\s+signing\\s+in\\s+on\\s+(.+?)\\.\\s*Your\\s+sign-in\\s+stays\\s+on\\s+that\\s+machine\\.$/i);
+                if (m) return 'Bạn đang đăng nhập trên ' + m[1] + '. Phiên đăng nhập sẽ lưu trên máy đó.';
+                m = normTrim.match(/^Couldn't\\s+connect\\s+to\\s+(.+)$/i);
+                if (m) return 'Không thể kết nối tới ' + m[1];
+                m = normTrim.match(/^Use\\s+([A-Z][a-z]{1,15})$/);
+                if (m) return 'Dùng giọng ' + m[1];
+                m = trim.match(/^No settings match\\s*(.*)$/);
                 if (m) return 'Không có cài đặt nào khớp' + (m[1] ? ' ' + m[1] : '');
                 m = trim.match(/^You have hit your weekly limit, it refreshes in (.+?)\\. (?:If on|On) a supported paid plan, you can use AI credits in the interim or upgrade to a higher tier\\.$/i);
                 if (m) return 'Bạn đã chạm hạn mức tuần, sẽ làm mới sau ' + viDuration(m[1]) + '. Nếu đang dùng gói trả phí được hỗ trợ, bạn có thể dùng tín dụng AI tạm thời hoặc nâng cấp gói.';
@@ -2626,11 +2939,93 @@ function __agApplyCustomAppearance(hubContents, forceImage = false) {
                 };
             };
 
+            const injectSshKeyRow = () => {
+                const sshCfgEl = document.querySelector('[data-testid="ssh-config-file"]');
+                if (!sshCfgEl || document.getElementById('ag-ssh-key-row')) return;
+                const modal = sshCfgEl.closest('[role="dialog"]') || sshCfgEl.parentElement;
+                if (!modal) return;
+                const isVi = (cfg.language || 'en') === 'vi';
+                const row = document.createElement('div');
+                row.id = 'ag-ssh-key-row';
+                row.style.cssText = 'display:flex;flex-direction:column;gap:5px;margin-top:6px;padding:7px 9px;border-radius:8px;background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.09);';
+                row.innerHTML =
+                    '<div style="display:flex;align-items:center;gap:6px;">' +
+                        '<span style="font-size:12px;opacity:0.8;white-space:nowrap;">' + (isVi ? 'Khóa SSH (tùy chọn):' : 'SSH Key (optional):') + '</span>' +
+                        '<input id="ag-ssh-key-input" type="text" placeholder="' + (isVi ? 'Đường dẫn file khóa (vd ~/.ssh/id_ed25519)' : 'Private key path (e.g. ~/.ssh/id_ed25519)') + '" style="flex:1;min-width:0;height:26px;padding:0 8px;border-radius:6px;background:rgba(0,0,0,0.28);border:1px solid rgba(255,255,255,0.14);color:inherit;font-size:12px;outline:none;" />' +
+                        '<button id="ag-ssh-key-pick" type="button" style="height:26px;padding:0 9px;border-radius:6px;background:rgba(255,255,255,0.09);border:1px solid rgba(255,255,255,0.16);color:inherit;font-size:12px;cursor:pointer;white-space:nowrap;">' + (isVi ? 'Chọn khóa...' : 'Browse...') + '</button>' +
+                    '</div>' +
+                    '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">' +
+                        '<span style="font-size:11px;opacity:0.65;">' + (isVi ? 'Mẹo: Mật khẩu sẽ hỏi khi bấm Kết nối (có tùy chọn Nhớ mật khẩu).' : 'Tip: Password prompt opens on Connect (with Remember option).') + '</span>' +
+                        '<button id="ag-ssh-clear-pw" type="button" style="height:22px;padding:0 7px;border-radius:5px;background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.12);color:inherit;font-size:11px;cursor:pointer;white-space:nowrap;">' + (isVi ? 'Xóa MK đã lưu' : 'Clear saved PW') + '</button>' +
+                    '</div>';
+                sshCfgEl.insertAdjacentElement('afterend', row);
+
+                const keyInput = row.querySelector('#ag-ssh-key-input');
+                const pickBtn = row.querySelector('#ag-ssh-key-pick');
+                const clearPwBtn = row.querySelector('#ag-ssh-clear-pw');
+                clearPwBtn?.addEventListener('click', async () => {
+                    await window.agTools?.clearSshSecrets?.();
+                    if (clearPwBtn) {
+                        clearPwBtn.textContent = isVi ? 'Đã xóa!' : 'Cleared!';
+                        setTimeout(() => { clearPwBtn.textContent = isVi ? 'Xóa MK đã lưu' : 'Clear saved PW'; }, 1500);
+                    }
+                });
+                const getHostVal = () => {
+                    const hostInp = modal.querySelector('input[placeholder*="user@host"], input[type="text"]:not(#ag-ssh-key-input)');
+                    return hostInp ? hostInp.value : '';
+                };
+                pickBtn?.addEventListener('click', async () => {
+                    const picked = await window.agTools?.pickSshKey?.();
+                    if (picked && keyInput) {
+                        keyInput.value = picked;
+                        await window.agTools?.saveSshKey?.(getHostVal(), picked);
+                    }
+                });
+                const syncKey = () => {
+                    const kp = (keyInput?.value || '').trim();
+                    if (kp) window.agTools?.saveSshKey?.(getHostVal(), kp);
+                };
+                keyInput?.addEventListener('change', syncKey);
+                modal.querySelectorAll('button').forEach((btn) => {
+                    if (btn.id === 'ag-ssh-key-pick') return;
+                    btn.addEventListener('mousedown', syncKey, true);
+                });
+            };
+
             window.__agCurrentPatchPanels = patchPanels;
             window.__agCurrentClearPanels = clearCachedPanels;
             window.__agCurrentTranslateUI = translateAntigravityUI;
+            if (!window.__agWebNotifHooked && typeof window.Notification === 'function') {
+                window.__agWebNotifHooked = true;
+                const OrigWebNotif = window.Notification;
+                const trWebNotif = (s) => {
+                    if (typeof s !== 'string') return s;
+                    let m = s.match(/^Agent finished:\\s*(.+)$/i);
+                    if (m) return 'Tác vụ AI đã xong: ' + m[1];
+                    m = s.match(/^(?:Agent needs input|Action required):\\s*(.+)$/i);
+                    if (m) return 'Tác vụ AI cần bạn xác nhận: ' + m[1];
+                    m = s.match(/^Agent error:\\s*(.+)$/i);
+                    if (m) return 'Tác vụ AI gặp lỗi: ' + m[1];
+                    return s;
+                };
+                function PatchedWebNotif(title, options) {
+                    if ((cfg.language || 'en') === 'vi') {
+                        title = trWebNotif(title);
+                        if (options && typeof options === 'object') {
+                            options = { ...options };
+                            if (options.body) options.body = trWebNotif(options.body);
+                        }
+                    }
+                    return new OrigWebNotif(title, options);
+                }
+                PatchedWebNotif.prototype = OrigWebNotif.prototype;
+                PatchedWebNotif.permission = OrigWebNotif.permission;
+                if (OrigWebNotif.requestPermission) PatchedWebNotif.requestPermission = OrigWebNotif.requestPermission.bind(OrigWebNotif);
+                window.Notification = PatchedWebNotif;
+            }
             patchPanels();
             injectSettingsTab();
+            injectSshKeyRow();
             translateAntigravityUI();
             setupVietnameseSearch();
             setupAppShellProFx();
@@ -2654,6 +3049,7 @@ function __agApplyCustomAppearance(hubContents, forceImage = false) {
                         raf = null;
                         window.__agCurrentPatchPanels?.();
                         injectSettingsTab();
+                        injectSshKeyRow();
                     });
                 };
                 window.__agBgObserver = new MutationObserver(schedulePatch);
@@ -2827,11 +3223,170 @@ def ensure_patched(asar_path: Path) -> bool:
     if use_crlf_w:
         patched_w = patched_w.replace("\n", "\r\n")
 
-    repack_asar(asar_path, {
+    repack_payload = {
         "dist/utils.js": patched_u.encode("utf-8"),
         "dist/preload.js": patched_p.encode("utf-8"),
         "dist/wcvBrowserRegistry.js": patched_w.encode("utf-8"),
-    })
+    }
+
+    # Enable SSH_ASKPASS password/passphrase prompts on Windows inside dist/remote/privateDir.js & sshAskpass.js
+    try:
+        src_hdr, src_off, src_raw = (b_header, b_off, b_raw) if (has_any_old_hook and backup_path.exists()) else (header, data_offset, raw)
+        priv_js = extract_asar_file(src_hdr, src_off, src_raw, "dist/remote/privateDir.js").decode("utf-8")
+        ask_js = extract_asar_file(src_hdr, src_off, src_raw, "dist/remote/sshAskpass.js").decode("utf-8")
+
+        priv_patched = priv_js.replace(
+            "    if (stat.uid !== process.getuid?.()) {\n        return 'not yours';\n    }\n    return (stat.mode & 0o022) === 0 ? undefined : 'others can write to it';",
+            "    if (process.platform === 'win32') return undefined;\n    if (stat.uid !== process.getuid?.()) {\n        return 'not yours';\n    }\n    return (stat.mode & 0o022) === 0 ? undefined : 'others can write to it';",
+            1,
+        ).replace(
+            "    if (stat.uid !== process.getuid?.()) {\r\n        return 'not yours';\r\n    }\r\n    return (stat.mode & 0o022) === 0 ? undefined : 'others can write to it';",
+            "    if (process.platform === 'win32') return undefined;\r\n    if (stat.uid !== process.getuid?.()) {\r\n        return 'not yours';\r\n    }\r\n    return (stat.mode & 0o022) === 0 ? undefined : 'others can write to it';",
+            1,
+        )
+
+        ask_n = ask_js.replace("\r\n", "\n")
+        ask_n = ask_n.replace(
+            "function canPrompt() {\n    return process.platform !== 'win32';\n}",
+            "function canPrompt() {\n    return true;\n}",
+            1,
+        )
+        ask_n = ask_n.replace(
+            "    const wrapper = path.join(binDir, 'agy-askpass');\n    await fs.promises.mkdir(binDir, { recursive: true, mode: 0o700 });\n    const stat = await fs.promises.lstat(binDir);\n    if (!stat.isDirectory() || stat.uid !== process.getuid?.()) {\n        throw cantPrompt(`${binDir} must be a folder of yours.`);\n    }\n    // E.g. made under umask 002.\n    if ((stat.mode & 0o022) !== 0) {\n        await fs.promises.chmod(binDir, stat.mode & 0o7755);\n    }\n    try {\n        await writeIfChanged(helper, HELPER, 0o600);\n        await writeIfChanged(wrapper, (0, nodeWrapper_1.nodeWrapperScript)(nodeBinary, helper), 0o700);\n    }",
+            "    const isWin = process.platform === 'win32';\n    const wrapper = path.join(binDir, isWin ? 'agy-askpass.cmd' : 'agy-askpass');\n    await fs.promises.mkdir(binDir, { recursive: true, mode: 0o700 });\n    const stat = await fs.promises.lstat(binDir);\n    if (!stat.isDirectory() || (!isWin && stat.uid !== process.getuid?.())) {\n        throw cantPrompt(`${binDir} must be a folder of yours.`);\n    }\n    if (!isWin && (stat.mode & 0o022) !== 0) {\n        await fs.promises.chmod(binDir, stat.mode & 0o7755);\n    }\n    try {\n        await writeIfChanged(helper, HELPER, 0o600);\n        const wrapBody = isWin ? `@echo off\\r\\nset ELECTRON_RUN_AS_NODE=1\\r\\n\"${nodeBinary}\" \"${helper}\" %*\\r\\n` : (0, nodeWrapper_1.nodeWrapperScript)(nodeBinary, helper);\n        await writeIfChanged(wrapper, wrapBody, 0o700);\n    }",
+            1,
+        )
+        ask_n = ask_n.replace(
+            "    // E.g. userData on a noexec mount: ssh would get no answers.\n    await fs.promises.access(wrapper, fs.constants.X_OK).catch(() => {\n        throw cantPrompt(`${wrapper} can't run (is its folder mounted noexec?).`);\n    });",
+            "    if (!isWin) {\n        await fs.promises.access(wrapper, fs.constants.X_OK).catch(() => {\n            throw cantPrompt(`${wrapper} can't run (is its folder mounted noexec?).`);\n        });\n    }",
+            1,
+        )
+        ask_n = ask_n.replace(
+            "    const current = stat?.isFile() && stat.uid === process.getuid?.()\n        ? await fs.promises.readFile(file, 'utf8').catch(() => null)\n        : null;",
+            "    const current = stat?.isFile() && (process.platform === 'win32' || stat.uid === process.getuid?.())\n        ? await fs.promises.readFile(file, 'utf8').catch(() => null)\n        : null;",
+            1,
+        )
+        ask_n = ask_n.replace(
+            "    await fs.promises.chmod(file, mode);",
+            "    if (process.platform !== 'win32') await fs.promises.chmod(file, mode);",
+            1,
+        )
+        ask_n = ask_n.replace(
+            "        this.ask = ask;",
+            "        this.ask = ask;\n        this.pipeId = crypto.randomBytes(12).toString('hex');",
+            1,
+        )
+        ask_n = ask_n.replace(
+            "        const dir = await (0, privateDir_1.makePrivateDir)(userDataDir, \"answer ssh's prompts\", (d) => Buffer.byteLength(path.join(d, 's')) > MAX_SOCKET_PATH_BYTES\n            ? `too long a path for a socket (over ${MAX_SOCKET_PATH_BYTES} bytes)`\n            : undefined);",
+            "        const dir = await (0, privateDir_1.makePrivateDir)(userDataDir, \"answer ssh's prompts\", (d) => process.platform === 'win32' ? undefined : (Buffer.byteLength(path.join(d, 's')) > MAX_SOCKET_PATH_BYTES ? `too long a path for a socket (over ${MAX_SOCKET_PATH_BYTES} bytes)` : undefined));",
+            1,
+        )
+        ask_n = ask_n.replace(
+            "    get socketPath() {\n        return path.join(this.dir, 's');\n    }",
+            "    get socketPath() {\n        return process.platform === 'win32' ? `\\\\\\\\.\\\\pipe\\\\agy-askpass-${this.pipeId}` : path.join(this.dir, 's');\n    }",
+            1,
+        )
+        ask_n = ask_n.replace(
+            "            ...(process.platform === 'linux' && base.DISPLAY === undefined\n                ? { DISPLAY: '.' }\n                : {}),",
+            "            ...((process.platform === 'linux' || process.platform === 'win32') && base.DISPLAY === undefined\n                ? { DISPLAY: '.' }\n                : {}),",
+            1,
+        )
+        repack_payload["dist/remote/privateDir.js"] = priv_patched.encode("utf-8")
+        repack_payload["dist/remote/sshAskpass.js"] = ask_n.encode("utf-8")
+
+        # Add "Remember password" checkbox + Vietnamese UI + secure storage to sshPrompts.js & sshPromptPreload.js
+        prompts_js = extract_asar_file(src_hdr, src_off, src_raw, "dist/remote/sshPrompts.js").decode("utf-8").replace("\r\n", "\n")
+        preload_p_js = extract_asar_file(src_hdr, src_off, src_raw, "dist/remote/sshPromptPreload.js").decode("utf-8").replace("\r\n", "\n")
+
+        secret_store_helper = """
+function __agSshSecretStore(action, key, value) {
+    try {
+        const fs = require('fs');
+        const fp = path.join(electron_1.app.getPath('userData'), 'ssh_secrets.json');
+        let db = {};
+        if (fs.existsSync(fp)) {
+            try { db = JSON.parse(fs.readFileSync(fp, 'utf8')) || {}; } catch (_) { db = {}; }
+        }
+        const canEnc = electron_1.safeStorage && typeof electron_1.safeStorage.isEncryptionAvailable === 'function' && electron_1.safeStorage.isEncryptionAvailable();
+        if (action === 'get') {
+            const rec = db[key];
+            if (!rec) return null;
+            if (rec.enc && canEnc) return electron_1.safeStorage.decryptString(Buffer.from(rec.val, 'base64'));
+            return Buffer.from(rec.val, 'base64').toString('utf8');
+        }
+        if (action === 'set') {
+            if (canEnc) {
+                db[key] = { enc: true, val: electron_1.safeStorage.encryptString(String(value)).toString('base64') };
+            } else {
+                db[key] = { enc: false, val: Buffer.from(String(value), 'utf8').toString('base64') };
+            }
+            fs.writeFileSync(fp, JSON.stringify(db, null, 2), { encoding: 'utf8', mode: 0o600 });
+            return true;
+        }
+        if (action === 'del') {
+            if (key in db) {
+                delete db[key];
+                fs.writeFileSync(fp, JSON.stringify(db, null, 2), { encoding: 'utf8', mode: 0o600 });
+            }
+            return true;
+        }
+    } catch (_) {}
+    return null;
+}
+function __agGetUiLang() {
+    try {
+        const fs = require('fs');
+        const cfgPath = path.join(electron_1.app.getPath('userData'), 'custom_appearance.json');
+        if (fs.existsSync(cfgPath)) {
+            const c = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+            return c.language || 'en';
+        }
+    } catch (_) {}
+    return 'en';
+}
+"""
+        prompts_js = prompts_js.replace(
+            "async function askOnWindow(parent, label, { kind, message, retry, signal, hostPromptsMarked }) {",
+            secret_store_helper + "\nasync function askOnWindow(parent, label, { kind, message, retry, signal, hostPromptsMarked }) {",
+            1,
+        )
+        prompts_js = prompts_js.replace(
+            "    if (kind === 'secret') {\n        const answer = await askSecret(parent, { label, title, message: text, retry }, signal);\n        return answer === null ? CANCEL : { kind: 'secret', text: answer };\n    }",
+            "    if (kind === 'secret') {\n        const secretKey = `${label}|${text}`;\n        if (retry) { __agSshSecretStore('del', secretKey); }\n        else {\n            const saved = __agSshSecretStore('get', secretKey);\n            if (typeof saved === 'string' && saved.length > 0) return { kind: 'secret', text: saved };\n        }\n        const answer = await askSecret(parent, { label, title, message: text, retry, secretKey, lang: __agGetUiLang() }, signal);\n        return answer === null ? CANCEL : { kind: 'secret', text: answer };\n    }",
+            1,
+        )
+        prompts_js = prompts_js.replace(
+            '<div class="buttons"><button id="cancel" class="secondary">Cancel</button><button id="continue" class="primary">Continue</button></div>',
+            '<label style="flex:none;display:flex;align-items:center;gap:7px;margin-top:12px;font-size:12px;color:var(--secondary-foreground);cursor:pointer;user-select:none;"><input id="remember" type="checkbox" checked style="width:14px;height:14px;margin:0;padding:0;accent-color:var(--primary);cursor:pointer;"><span id="remember-lbl">Remember password</span></label>\n<div class="buttons"><button id="cancel" class="secondary">Cancel</button><button id="continue" class="primary">Continue</button></div>',
+            1,
+        )
+        prompts_js = prompts_js.replace(
+            "height: pageHeight(text),",
+            "height: pageHeight(text) + 32,",
+            1,
+        )
+        prompts_js = prompts_js.replace(
+            "contents.ipc.handle('ssh-prompt:submit', (_event, value) => finish(typeof value === 'string' ? value : null));",
+            "contents.ipc.handle('ssh-prompt:submit', (_event, payload) => {\n            const val = typeof payload === 'string' ? payload : (payload && typeof payload.value === 'string' ? payload.value : null);\n            if (val !== null && payload && payload.remember && text.secretKey) { __agSshSecretStore('set', text.secretKey, val); }\n            finish(val);\n        });",
+            1,
+        )
+
+        preload_p_js = preload_p_js.replace(
+            "electron_1.ipcRenderer.once('ssh-prompt:show', (_event, { label, title, message, retry }) => {",
+            "electron_1.ipcRenderer.once('ssh-prompt:show', (_event, { label, title, message, retry, lang }) => {\n    if (lang === 'vi') {\n        const ctx = document.querySelector('.context');\n        if (ctx && ctx.firstChild) ctx.firstChild.nodeValue = 'Đang kết nối tới ';\n        const remLbl = document.getElementById('remember-lbl');\n        if (remLbl) remLbl.textContent = 'Nhớ mật khẩu';\n        const retryEl = document.getElementById('retry');\n        if (retryEl) retryEl.textContent = 'Hỏi lại: mật khẩu trước có thể chưa đúng.';\n        const longEl = document.getElementById('long');\n        if (longEl) longEl.textContent = 'Mật khẩu quá dài.';\n        const okBtn = document.getElementById('continue');\n        if (okBtn) okBtn.textContent = 'Tiếp tục';\n        const cancelBtn = document.getElementById('cancel');\n        if (cancelBtn) cancelBtn.textContent = 'Hủy';\n        if (typeof title === 'string' && title.startsWith('Password for ')) title = 'Mật khẩu cho ' + title.slice(13);\n    }",
+            1,
+        )
+        preload_p_js = preload_p_js.replace(
+            "void electron_1.ipcRenderer.invoke('ssh-prompt:submit', input.value);",
+            "const rem = Boolean(document.getElementById('remember')?.checked);\n            void electron_1.ipcRenderer.invoke('ssh-prompt:submit', { value: input.value, remember: rem });",
+            1,
+        )
+        repack_payload["dist/remote/sshPrompts.js"] = prompts_js.encode("utf-8")
+        repack_payload["dist/remote/sshPromptPreload.js"] = preload_p_js.encode("utf-8")
+    except Exception:
+        pass
+
+    repack_asar(asar_path, repack_payload)
     return True
 
 
