@@ -219,6 +219,50 @@ def detect_asar_path() -> Path:
                             candidates.append(res)
                 except Exception:
                     pass
+        # Scan common portable install parent dirs (e.g. ~/Antigravity-x64, ~/Apps/..., ~/Downloads/...)
+        search_roots = [
+            Path.home(),
+            Path.home() / "Apps",
+            Path.home() / "Applications",
+            Path.home() / "Desktop",
+            Path.home() / "Downloads",
+            Path.home() / ".local" / "share",
+            Path("/opt"),
+        ]
+        for root in search_roots:
+            if not root.exists():
+                continue
+            try:
+                for child in root.iterdir():
+                    if child.is_dir() and "antigravity" in child.name.lower():
+                        cand1 = child / "resources" / "app.asar"
+                        if cand1.exists():
+                            candidates.append(cand1)
+                        # Depth 2 (e.g. ~/Antigravity-x64/Antigravity-linux-x64/resources/app.asar)
+                        try:
+                            for sub in child.iterdir():
+                                if sub.is_dir():
+                                    cand2 = sub / "resources" / "app.asar"
+                                    if cand2.exists():
+                                        candidates.append(cand2)
+                        except Exception:
+                            pass
+            except Exception:
+                pass
+        # Check running processes (/proc/*/exe) in case Antigravity is currently open
+        if Path("/proc").exists():
+            try:
+                for proc_exe in Path("/proc").glob("[0-9]*/exe"):
+                    try:
+                        target = proc_exe.resolve()
+                        if "antigravity" in target.name.lower() or "antigravity" in str(target.parent).lower():
+                            cand = target.parent / "resources" / "app.asar"
+                            if cand.exists():
+                                candidates.append(cand)
+                    except Exception:
+                        pass
+            except Exception:
+                pass
 
     for p in candidates:
         if p.exists():
@@ -249,13 +293,22 @@ def detect_executable(asar_path: Path) -> str | None:
         app_bundle = asar_path.parent.parent.parent
         return str(app_bundle) if app_bundle.suffix == ".app" and app_bundle.exists() else "Antigravity"
     # Linux
-    for cand in [
-        asar_path.parent.parent / "antigravity",
-        asar_path.parent.parent / "Antigravity",
+    app_dir = asar_path.parent.parent
+    cands = [
+        app_dir / "antigravity",
+        app_dir / "Antigravity",
         Path("/usr/bin/antigravity"),
         Path("/opt/Antigravity/antigravity"),
         Path("/usr/lib/antigravity/antigravity"),
-    ]:
+    ]
+    if app_dir.exists():
+        try:
+            for item in app_dir.iterdir():
+                if item.is_file() and "antigravity" in item.name.lower() and os.access(item, os.X_OK):
+                    cands.insert(2, item)
+        except Exception:
+            pass
+    for cand in cands:
         if cand.exists():
             return str(cand)
     return shutil.which("antigravity")
